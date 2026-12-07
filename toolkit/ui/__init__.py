@@ -1,6 +1,9 @@
 import bpy
 
 from ..core import TAB, MAIN_PANEL_ID
+from . import updater
+
+VERSION = updater.installed_version()
 
 
 class TOOLKIT_PT_main(bpy.types.Panel):
@@ -10,8 +13,17 @@ class TOOLKIT_PT_main(bpy.types.Panel):
     bl_region_type = "UI"
     bl_category = TAB
 
+    def draw_header_preset(self, context):
+        row = self.layout.row(align=True)
+        row.label(text=f"v{VERSION}")
+        row.operator(updater.TOOLKIT_OT_update.bl_idname, text="", icon="FILE_REFRESH")
+
     def draw(self, context):
         layout = self.layout
+        status = updater.get_status()
+        if status:
+            layout.label(text=status, icon="INFO")
+
         sel = context.selected_objects
         if not sel:
             layout.label(text="Seçim yok", icon="INFO")
@@ -40,6 +52,6 @@ def _changes_geometry(mod):
     return True
 
 
-classes = (TOOLKIT_PT_main,)
+classes = (*updater.classes, TOOLKIT_PT_main)
 
 register, unregister = bpy.utils.register_classes_factory(classes)
