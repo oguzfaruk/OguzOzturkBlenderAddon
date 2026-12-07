@@ -19,7 +19,7 @@ from mathutils import Vector
 
 from ..core import SubPanel
 
-PREFIX = {"BOX": "UBX_", "SPHERE": "USP_", "CONVEX": "UCX_"}
+PREFIX = {"BOX": "UBX_", "SPHERE": "USP_", "CONVEX": "UCX_", "PARTS": "UCX_"}
 COLLISION_RE = re.compile(r"^(UBX|USP|UCX|UCP)_|_Collider_\d+$|_Complex_\d+$")
 COMPLEX_RE = re.compile(r"_Complex_\d+$")
 
@@ -31,7 +31,13 @@ SHAPE_ITEMS = (
     ("BOX", "Kutu", "Hizalı bounding box", "MESH_CUBE", 0),
     ("SPHERE", "Küre", "Kuşatan küre", "MESH_UVSPHERE", 1),
     ("CONVEX", "Convex", "Convex hull (vertex sınırlı)", "MESH_ICOSPHERE", 2),
+    ("PARTS", "Parçalar", "Mesh'i parçalara ayırıp her parçaya ayrı convex hull "
+     "(Unreal: UCX_Ad_01, _02...)", "MOD_EXPLODE", 4),
     ("MESH", "Mesh", "Aynı mesh'in low-poly kopyası (convex değil)", "MOD_DECIM", 3),
+)
+SPLIT_ITEMS = (
+    ("LOOSE", "Kopuk Parçalar", "Birbirine bağlı olmayan her parça ayrı collision"),
+    ("MATERIAL", "Material", "Her material bölgesi ayrı collision"),
 )
 
 
@@ -42,6 +48,7 @@ def _props(cls_name):
         "max_verts": bpy.props.IntProperty(
             name="Max Vertex", default=32, min=4, max=255,
             description="Convex hull en fazla bu kadar vertex'ten oluşur"),
+        "split_by": bpy.props.EnumProperty(name="Ayır", items=SPLIT_ITEMS),
         "ratio": bpy.props.FloatProperty(
             name="Oran", default=0.2, min=0.01, max=1.0, subtype="FACTOR",
             description="Mesh collision: orijinal üçgen sayısının bu oranı kadar"),
@@ -176,6 +183,55 @@ def lowpoly_mesh(context, ob, ratio, name):
     return me
 
 
+def part_groups(context, ob, split_by):
+    """Parçaların nokta listeleri (obje local). Edit Mode'da sadece seçili yüzler."""
+    if ob.mode == "EDIT":
+        bm = bmesh.from_edit_mesh(ob.data)
+        faces = [f for f in bm.faces if f.select and not f.hide]
+        coords = {v.index: v.co.copy() for f in faces for v in f.verts}
+        polys = [([v.index for v in f.verts], f.material_index) for f in faces]
+    else:
+        dg = context.evaluated_depsgraph_get()
+        ev = ob.evaluated_get(dg)
+        me = ev.to_mesh()
+        coords = {v.index: v.co.copy() for v in me.vertices}
+        polys = [(list(p.vertices), p.material_index) for p in me.polygons]
+        ev.to_mesh_clear()
+
+    if split_by == "MATERIAL":
+        groups = {}
+        for vs, mi in polys:
+            groups.setdefault(mi, set()).update(vs)
+        sets = [groups[k] for k in sorted(groups)]
+    else:  # LOOSE: yüzler üzerinden bağlı bileşenler (union-find)
+        parent = {}
+
+        def find(a):
+            while parent.setdefault(a, a) != a:
+                parent[a] = parent[parent[a]]
+                a = parent[a]
+            return a
+
+        for vs, _ in polys:
+            r = find(vs[0])
+            for v in vs[1:]:
+                rv = find(v)
+                if rv != r:
+                    parent[rv] = r
+        comps = {}
+        for vs, _ in polys:
+            for v in vs:
+                comps.setdefault(find(v), set()).add(v)
+        sets = list(comps.values())
+    return [[coords[i] for i in s] for s in sets]
+
+
+def _is_flat(pts):
+    a = np.array([p[:] for p in pts])
+    a = a - a.mean(axis=0)
+    return np.linalg.svd(a, compute_uv=False)[-1] < 1e-5 * max(1.0, np.abs(a).max())
+
+
 def source_points(context, ob):
     """Edit Mode'da seçili vertex'ler, değilse modifier'lar dahil tüm vertex'ler (obje local)."""
     if ob.mode == "EDIT":
@@ -209,7 +265,9 @@ class TOOLKIT_OT_make_collision(bpy.types.Operator):
         layout = self.layout
         layout.prop(self, "naming", expand=True)
         layout.prop(self, "shape", expand=True)
-        if self.shape == "CONVEX":
+        if self.shape == "PARTS":
+            layout.prop(self, "split_by", expand=True)
+        if self.shape in {"CONVEX", "PARTS"}:
             layout.prop(self, "max_verts")
         elif self.shape == "MESH":
             layout.prop(self, "ratio", slider=True)
@@ -218,7 +276,7 @@ class TOOLKIT_OT_make_collision(bpy.types.Operator):
         # panelden / script'ten çağrılınca sahne ayarlarını al; redo panelinde
         # değiştirilen değerler ise olduğu gibi kullanılır
         s = context.scene.toolkit_collision
-        for p in ("naming", "shape", "max_verts", "ratio"):
+        for p in ("naming", "shape", "max_verts", "split_by", "ratio"):
             if not self.properties.is_property_set(p):
                 setattr(self, p, getattr(s, p))
             else:
@@ -231,24 +289,8 @@ class TOOLKIT_OT_make_collision(bpy.types.Operator):
                        if o.type == "MESH" and not COLLISION_RE.search(o.name)]
         existing = set(bpy.data.objects.keys())
         made = []
-        for ob in targets:
-            name = collision_name(ob.name, self.naming, self.shape, existing)
-            if self.shape == "MESH":
-                me = lowpoly_mesh(context, ob, self.ratio, name)
-                if me is None:
-                    continue
-            else:
-                pts = source_points(context, ob)
-                if len(pts) < (4 if self.shape == "CONVEX" else 1):
-                    continue
-                if self.shape == "CONVEX":
-                    bm = convex_bm(pts, self.max_verts)
-                else:
-                    bm = bmesh.new()
-                    (_box if self.shape == "BOX" else _sphere)(bm, pts)
-                me = bpy.data.meshes.new(name)
-                bm.to_mesh(me)
-                bm.free()
+
+        def add(ob, name, me):
             existing.add(name)
             col = bpy.data.objects.new(name, me)
             for c in ob.users_collection:
@@ -258,9 +300,47 @@ class TOOLKIT_OT_make_collision(bpy.types.Operator):
             col.hide_render = True
             made.append(col)
 
+        def from_bm(name, bm):
+            me = bpy.data.meshes.new(name)
+            bm.to_mesh(me)
+            bm.free()
+            return me
+
+        for ob in targets:
+            if self.shape == "MESH":
+                name = collision_name(ob.name, self.naming, self.shape, existing)
+                me = lowpoly_mesh(context, ob, self.ratio, name)
+                if me is not None:
+                    add(ob, name, me)
+                continue
+
+            if self.shape == "PARTS":
+                for pts in part_groups(context, ob, self.split_by):
+                    if len(pts) < 3:
+                        continue
+                    name = collision_name(ob.name, self.naming, self.shape, existing)
+                    if len(pts) < 4 or _is_flat(pts):
+                        bm = bmesh.new()
+                        _box(bm, pts)       # düz parça: ince kutu (yine convex)
+                    else:
+                        bm = convex_bm(pts, self.max_verts)
+                    add(ob, name, from_bm(name, bm))
+                continue
+
+            pts = source_points(context, ob)
+            if len(pts) < (4 if self.shape == "CONVEX" else 1):
+                continue
+            name = collision_name(ob.name, self.naming, self.shape, existing)
+            if self.shape == "CONVEX":
+                bm = convex_bm(pts, self.max_verts)
+            else:
+                bm = bmesh.new()
+                (_box if self.shape == "BOX" else _sphere)(bm, pts)
+            add(ob, name, from_bm(name, bm))
+
         if not made:
             self.report({"WARNING"}, "Collision oluşturulamadı (convex için en az 4 vertex, "
-                                     "Edit Mode'da mesh için seçili yüz gerekir)")
+                                     "Edit Mode'da mesh/parçalar için seçili yüz gerekir)")
             return {"CANCELLED"}
         info = ", ".join(f"{o.name} ({len(o.data.vertices)} v)" for o in made[:3])
         self.report({"INFO"}, f"{len(made)} collision: {info}" + ("…" if len(made) > 3 else ""))
@@ -301,8 +381,12 @@ class TOOLKIT_PT_collision(SubPanel, bpy.types.Panel):
         layout = self.layout
         s = context.scene.toolkit_collision
         layout.row().prop(s, "naming", expand=True)
-        layout.row().prop(s, "shape", expand=True)
-        if s.shape == "CONVEX":
+        grid = layout.grid_flow(columns=3, even_columns=True, align=True)
+        grid.prop(s, "shape", expand=True)
+        if s.shape == "PARTS":
+            layout.row().prop(s, "split_by", expand=True)
+            layout.prop(s, "max_verts", text="Parça Başına Max Vertex")
+        elif s.shape == "CONVEX":
             layout.prop(s, "max_verts")
         elif s.shape == "MESH":
             layout.prop(s, "ratio", slider=True)
