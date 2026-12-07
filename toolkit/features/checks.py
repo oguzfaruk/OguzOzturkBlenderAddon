@@ -1,5 +1,6 @@
 """Başlık: Kontrol (game-ready)"""
 
+import bmesh
 import bpy
 import numpy as np
 
@@ -82,6 +83,9 @@ class TOOLKIT_OT_run_checks(bpy.types.Operator):
     bl_label = "Kontrol Et"
 
     def execute(self, context):
+        # Edit Mode'daki değişiklikler mesh verisine yazılsın, yoksa eski hali ölçülür
+        for ob in context.objects_in_mode_unique_data:
+            ob.update_from_editmode()
         targets, scope = _targets(context)
         hits = {k: [] for k, _, _ in CHECKS}
         for ob in targets:
@@ -117,9 +121,22 @@ class TOOLKIT_OT_check_select(bpy.types.Operator):
 
     @classmethod
     def poll(cls, context):
-        return context.mode == "OBJECT"
+        return context.mode in {"OBJECT", "EDIT_MESH"}
+
+    @classmethod
+    def description(cls, context, props):
+        if props.key == "NGON":
+            return ("Object Mode: n-gon içeren objeleri seçer\n"
+                    "Edit Mode: düzenlenen mesh'lerdeki n-gon yüzleri seçer")
+        return "Bu sorunu taşıyan objeleri seç (Object Mode)"
 
     def execute(self, context):
+        if context.mode == "EDIT_MESH":
+            if self.key != "NGON":
+                self.report({"WARNING"}, "Obje seçimi için Object Mode'a geç")
+                return {"CANCELLED"}
+            return self._select_ngon_faces(context)
+
         it = next((i for i in context.scene.toolkit_checks if i.key == self.key), None)
         if it is None:
             return {"CANCELLED"}
@@ -135,6 +152,26 @@ class TOOLKIT_OT_check_select(bpy.types.Operator):
         if picked:
             vl.objects.active = picked[0]
         self.report({"INFO"}, f"{len(picked)} obje seçildi")
+        return {"FINISHED"}
+
+    def _select_ngon_faces(self, context):
+        context.tool_settings.mesh_select_mode = (False, False, True)
+        total = 0
+        for ob in context.objects_in_mode_unique_data:
+            bm = bmesh.from_edit_mesh(ob.data)
+            bm.select_mode = {"FACE"}
+            for f in bm.faces:
+                f.select_set(False)
+            for f in bm.faces:
+                if len(f.verts) > 4 and not f.hide:
+                    f.select_set(True)
+                    total += 1
+            bm.select_flush_mode()
+            bmesh.update_edit_mesh(ob.data, loop_triangles=False, destructive=False)
+        if total:
+            self.report({"INFO"}, f"{total} n-gon yüz seçildi")
+        else:
+            self.report({"INFO"}, "Düzenlenen mesh'lerde n-gon yok")
         return {"FINISHED"}
 
 
@@ -156,12 +193,19 @@ class TOOLKIT_PT_checks(SubPanel, bpy.types.Panel):
         if not scene.toolkit_checks:
             layout.label(text=f"Sorun yok ({scene.toolkit_checks_count} mesh)", icon="CHECKMARK")
             return
+        edit = context.mode == "EDIT_MESH"
         col = layout.column(align=True)
         for it in scene.toolkit_checks:
             row = col.row(align=True)
             row.label(text=f"{it.label}: {it.count}", icon=it.icon)
-            row.operator(TOOLKIT_OT_check_select.bl_idname, text="", icon="RESTRICT_SELECT_OFF"
-                         ).key = it.key
+            if edit and it.key == "NGON":
+                row.operator(TOOLKIT_OT_check_select.bl_idname, text="Yüzleri Seç",
+                             icon="FACESEL").key = it.key
+            else:
+                sub = row.row(align=True)
+                sub.enabled = not edit
+                sub.operator(TOOLKIT_OT_check_select.bl_idname, text="",
+                             icon="RESTRICT_SELECT_OFF").key = it.key
         layout.label(text="Düzelttikten sonra tekrar kontrol et", icon="INFO")
 
 
