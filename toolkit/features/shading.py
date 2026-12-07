@@ -7,7 +7,7 @@ import bpy
 
 from ..core import SubPanel
 
-PRESETS = (30, 45, 60)
+PRESETS = (30, 45, 60, 90, 180)
 
 
 def _selected_meshes(context):
