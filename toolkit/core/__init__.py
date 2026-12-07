@@ -8,6 +8,20 @@ OP_PREFIX = "toolkit"
 MAIN_PANEL_ID = "TOOLKIT_PT_main"
 
 
+def selected_meshes(context):
+    """Seçili, düzenlenebilir mesh objeleri."""
+    return [o for o in context.selected_objects if o.type == "MESH" and not o.library]
+
+
+def unique_meshes(objects):
+    """Objelerin mesh verileri, tekrarsız (linked kopyalar tek sayılır)."""
+    out = []
+    for o in objects:
+        if o.type == "MESH" and o.data not in out and not o.data.library:
+            out.append(o.data)
+    return out
+
+
 class SubPanel:
     """Tüm başlık panelleri için ortak taban.
 

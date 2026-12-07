@@ -89,8 +89,6 @@ class TOOLKIT_PT_shading(SubPanel, bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text=f"{len(_selected_meshes(context))} mesh seçili", icon="MESH_DATA")
-
         layout.label(text="Shade Auto Smooth")
         row = layout.row(align=True)
         for deg in PRESETS:
