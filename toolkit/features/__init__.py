@@ -9,13 +9,14 @@ Bu listedeki sıra = N panelindeki başlık sırası.
 
 import bpy
 
-from . import object_tools, naming, shading, mesh_cleanup, checks, export
+from . import object_tools, naming, shading, mesh_cleanup, retopo, checks, export
 
 FEATURES = (
     object_tools,
     naming,
     shading,
     mesh_cleanup,
+    retopo,
     checks,
     export,
 )
