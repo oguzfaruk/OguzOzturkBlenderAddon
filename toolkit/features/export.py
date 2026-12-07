@@ -9,6 +9,7 @@ import re
 import bpy
 
 from ..core import SubPanel
+from .collision import COMPLEX_RE
 
 # Motorlara özel FBX ayarları
 FBX_PRESETS = {
@@ -136,7 +137,10 @@ def run_export(op, context, engine):
                 # gizli child'lar da (örn. LOD1+, collision) dosyaya girer;
                 # sadece monitör ikonuyla kapatılmış / view layer dışı olanlar hariç
                 group += [c for c in r.children_recursive
-                          if c.name in context.view_layer.objects and not c.hide_viewport]
+                          if c.name in context.view_layer.objects and not c.hide_viewport
+                          # Unreal: complex collision mesh ana FBX'e girerse görünen
+                          # mesh'le birleşir; o ayrı export edilir
+                          and not (engine == "UNREAL" and COMPLEX_RE.search(c.name))]
             jobs.append((_file_name(s, r.name), r, group))
 
     vl = context.view_layer
