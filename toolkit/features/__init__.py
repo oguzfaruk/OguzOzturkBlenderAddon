@@ -9,10 +9,11 @@ Bu listedeki sıra = N panelindeki başlık sırası.
 
 import bpy
 
-from . import object_tools
+from . import object_tools, mesh_cleanup
 
 FEATURES = (
     object_tools,
+    mesh_cleanup,
 )
 
 
