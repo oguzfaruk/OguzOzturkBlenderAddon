@@ -133,17 +133,24 @@ def run_export(op, context, engine):
         for r in _roots(sel, s.include_children):
             group = [r]
             if s.include_children:
-                group += [c for c in r.children_recursive if c.visible_get()]
+                # gizli child'lar da (örn. LOD1+, collision) dosyaya girer;
+                # sadece monitör ikonuyla kapatılmış / view layer dışı olanlar hariç
+                group += [c for c in r.children_recursive
+                          if c.name in context.view_layer.objects and not c.hide_viewport]
             jobs.append((_file_name(s, r.name), r, group))
 
     vl = context.view_layer
     old_active = vl.objects.active
     written = []
+    unhidden = []
     try:
         for fname, root, group in jobs:
             for o in context.selected_objects:
                 o.select_set(False)
             for o in group:
+                if o.hide_get():
+                    o.hide_set(False)
+                    unhidden.append(o)
                 o.select_set(True)
             vl.objects.active = group[0]
 
@@ -165,6 +172,8 @@ def run_export(op, context, engine):
     finally:
         for o in context.selected_objects:
             o.select_set(False)
+        for o in unhidden:
+            o.hide_set(True)
         for o in sel:
             o.select_set(True)
         vl.objects.active = old_active

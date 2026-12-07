@@ -63,11 +63,16 @@ class ToolkitCheckItem(bpy.types.PropertyGroup):
     count: bpy.props.IntProperty()
 
 
+def _is_collision(o):
+    from .collision import COLLISION_RE
+    return bool(COLLISION_RE.search(o.name))
+
+
 def _targets(context):
-    sel = [o for o in context.selected_objects if o.type == "MESH"]
+    sel = [o for o in context.selected_objects if o.type == "MESH" and not _is_collision(o)]
     if sel:
         return sel, "seçim"
-    return [o for o in context.visible_objects if o.type == "MESH"], "sahne"
+    return [o for o in context.visible_objects if o.type == "MESH" and not _is_collision(o)], "sahne"
 
 
 class TOOLKIT_OT_run_checks(bpy.types.Operator):

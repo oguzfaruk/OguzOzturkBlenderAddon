@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "toolkit"
-version = "0.2.0"
+version = "0.3.0"
 name = "Toolkit"
 tagline = "Kisisel arac seti"
 maintainer = "Toolkit Dev"
